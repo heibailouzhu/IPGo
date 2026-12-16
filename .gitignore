@@ -1,0 +1,6 @@
+*.db
+*.bin
+*.BIN
+*.zip
+/ipgo
+dist/
