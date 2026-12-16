@@ -3,9 +3,11 @@
 Local IP geolocation lookup: one binary, one database file, no network.
 
 ```sh
-ipgo 61.144.235.160
-ipgo -j 8.8.8.8
-echo 1.1.1.1 | ipgo
+ipgo 61.144.235.160        # pretty JSON by default
+ipgo -t 8.8.8.8            # one-line text
+echo 1.1.1.1 | ipgo        # batch: one compact JSON per line
+ipgo                       # egress IP and its geolocation
+ipgo myip
 ipgo version
 ```
 

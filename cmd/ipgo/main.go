@@ -1,7 +1,7 @@
 // Command ipgo looks up IP geolocation from a local ipgo.db file.
 //
-//	ipgo 61.144.235.160        look up one or more IPs
-//	ipgo -j 8.8.8.8            JSON output
+//	ipgo 61.144.235.160        look up one or more IPs (pretty JSON)
+//	ipgo -t 8.8.8.8            one-line text output
 //	echo 1.1.1.1 | ipgo        batch lookup from a pipe
 //	ipgo                       show egress IP and its geolocation
 //	ipgo version               program and database version
@@ -27,9 +27,9 @@ var version = "0.1.0-dev"
 const usage = `ipgo - 本地 IP 归属查询（离线，无需联网）
 
 用法：
-  ipgo <IP> [IP...]        查询一个或多个 IP
-  ipgo -j <IP>             JSON 输出
-  echo <IP> | ipgo         管道批量查询（每行一个 IP）
+  ipgo <IP> [IP...]        查询一个或多个 IP（格式化 JSON）
+  ipgo -t <IP>             一行文本输出
+  echo <IP> | ipgo         管道批量查询（每行一个 IP，每行一条 JSON）
   ipgo                     显示本机出口 IP 及归属
   ipgo myip                查本机出口 IP 并显示其归属（需联网）
   ipgo version             显示程序与数据库版本
@@ -37,13 +37,13 @@ const usage = `ipgo - 本地 IP 归属查询（离线，无需联网）
 
 选项：
   --db <path>              指定 ipgo.db 路径
-  -j                       JSON 输出
+  -t                       一行文本输出（默认格式化 JSON）
 
 数据库查找顺序：--db 参数 > 环境变量 IPGO_DB > 程序同目录 ipgo.db > ~/.ipgo/ipgo.db
 
 示例：
   ipgo 61.144.235.160
-  ipgo -j 8.8.8.8 2400:3200::1
+  ipgo 8.8.8.8 2400:3200::1
 `
 
 func findDB(explicit string) (string, error) {
@@ -71,14 +71,12 @@ func findDB(explicit string) (string, error) {
 
 type jsonRecord struct {
 	IP          string   `json:"ip"`
-	IPFrom      string   `json:"ip_from"`
-	IPTo        string   `json:"ip_to"`
-	CountryCode string   `json:"country_code"`
+	Country     string   `json:"country"`
 	Region      string   `json:"region"`
 	City        string   `json:"city"`
 	ISP         string   `json:"isp"`
-	ASN         uint32   `json:"asn,omitempty"`
-	ASOrg       string   `json:"as_org,omitempty"`
+	ASN         string   `json:"asn,omitempty"`
+	Org         string   `json:"org,omitempty"`
 	Latitude    *float64 `json:"latitude,omitempty"`
 	Longitude   *float64 `json:"longitude,omitempty"`
 	Timezone    string   `json:"timezone,omitempty"`
@@ -86,6 +84,8 @@ type jsonRecord struct {
 	Purity      *int     `json:"purity,omitempty"`
 	Confidence  *int     `json:"confidence,omitempty"`
 	Flags       []string `json:"flags,omitempty"`
+	IPFrom      string   `json:"ip_from"`
+	IPTo        string   `json:"ip_to"`
 }
 
 var networkTypeCN = map[uint8]string{
@@ -98,59 +98,93 @@ var networkTypeCN = map[uint8]string{
 	ipgo.NetGovernment:  "政务网",
 }
 
-func printRecord(db *ipgo.DB, s string, jsonOut bool, enc *json.Encoder) bool {
+// lookupRecord resolves one IP string to its JSON record.
+func lookupRecord(db *ipgo.DB, s string) (jsonRecord, *ipgo.Record, netip.Addr, bool) {
 	ip, err := netip.ParseAddr(s)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: 不是有效的 IP 地址（输入 help 看用法）\n", s)
-		return false
+		return jsonRecord{}, nil, ip, false
 	}
 	rec, ok := db.Lookup(ip)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "%s: 未找到\n", s)
-		return false
+		return jsonRecord{}, nil, ip, false
 	}
-	if jsonOut {
-		jr := jsonRecord{
-			IP:          ip.String(),
-			IPFrom:      rec.IPFrom.String(),
-			IPTo:        rec.IPTo.String(),
-			CountryCode: rec.CountryCode,
-			Region:      rec.Region,
-			City:        rec.City,
-			ISP:         rec.ISP,
-			ASN:         rec.ASN,
-			ASOrg:       rec.ASOrg,
-			Timezone:    rec.Timezone,
-			Flags:       ipgo.FlagNames(rec.Flags),
-		}
-		if rec.HasCoords {
-			jr.Latitude = &rec.Latitude
-			jr.Longitude = &rec.Longitude
-		}
-		if rec.Purity >= 0 {
-			jr.NetworkType = ipgo.NetworkTypeName(rec.NetworkType)
-			jr.Purity = &rec.Purity
-			jr.Confidence = &rec.Confidence
-		}
-		_ = enc.Encode(jr)
-	} else {
-		line := fmt.Sprintf("%s  %s %s %s  %s", ip, rec.CountryCode, rec.Region, rec.City, rec.ISP)
-		if rec.ASN != 0 {
-			line += fmt.Sprintf("  AS%d", rec.ASN)
-		}
-		if name, ok := networkTypeCN[rec.NetworkType]; ok {
-			line += "  " + name
-		}
-		if rec.Purity >= 0 {
-			line += fmt.Sprintf("  纯净度%d", rec.Purity)
-		}
-		if flags := ipgo.FlagNames(rec.Flags); len(flags) > 0 {
-			line += "  [" + strings.Join(flags, ",") + "]"
-		}
-		line += fmt.Sprintf("  [%s - %s]", rec.IPFrom, rec.IPTo)
-		fmt.Println(line)
+	jr := jsonRecord{
+		IP:       ip.String(),
+		Country:  rec.CountryCode,
+		Region:   rec.Region,
+		City:     rec.City,
+		ISP:      rec.ISP,
+		Org:      rec.ASOrg,
+		Timezone: rec.Timezone,
+		Flags:    ipgo.FlagNames(rec.Flags),
+		IPFrom:   rec.IPFrom.String(),
+		IPTo:     rec.IPTo.String(),
 	}
-	return true
+	if rec.ASN != 0 {
+		jr.ASN = fmt.Sprintf("AS%d", rec.ASN)
+	}
+	if rec.HasCoords {
+		jr.Latitude = &rec.Latitude
+		jr.Longitude = &rec.Longitude
+	}
+	if rec.Purity >= 0 {
+		jr.NetworkType = ipgo.NetworkTypeName(rec.NetworkType)
+		jr.Purity = &rec.Purity
+		jr.Confidence = &rec.Confidence
+	}
+	return jr, &rec, ip, true
+}
+
+func printText(ip netip.Addr, rec *ipgo.Record) {
+	line := fmt.Sprintf("%s  %s %s %s  %s", ip, rec.CountryCode, rec.Region, rec.City, rec.ISP)
+	if rec.ASN != 0 {
+		line += fmt.Sprintf("  AS%d", rec.ASN)
+	}
+	if name, ok := networkTypeCN[rec.NetworkType]; ok {
+		line += "  " + name
+	}
+	if rec.Purity >= 0 {
+		line += fmt.Sprintf("  纯净度%d", rec.Purity)
+	}
+	if flags := ipgo.FlagNames(rec.Flags); len(flags) > 0 {
+		line += "  [" + strings.Join(flags, ",") + "]"
+	}
+	line += fmt.Sprintf("  [%s - %s]", rec.IPFrom, rec.IPTo)
+	fmt.Println(line)
+}
+
+// printLookups prints query results: pretty JSON by default (a single
+// object, or an array for several IPs), one-line text with -t.
+func printLookups(db *ipgo.DB, addrs []string, textOut bool) bool {
+	var records []jsonRecord
+	ok := true
+	for _, s := range addrs {
+		jr, rec, ip, found := lookupRecord(db, s)
+		if !found {
+			ok = false
+			continue
+		}
+		if textOut {
+			printText(ip, rec)
+		} else {
+			records = append(records, jr)
+		}
+	}
+	if !textOut && len(records) > 0 {
+		var out []byte
+		var err error
+		if len(records) == 1 {
+			out, err = json.MarshalIndent(records[0], "", "  ")
+		} else {
+			out, err = json.MarshalIndent(records, "", "  ")
+		}
+		if err == nil {
+			fmt.Println(string(out))
+		}
+	}
+	return ok
 }
 
 func stdinIsTerminal() bool {
@@ -182,7 +216,7 @@ func showEgressLine(db *ipgo.DB) {
 
 // printMyIP shows the egress IP and its geolocation. It is the only
 // network-touching feature and runs only on explicit request.
-func printMyIP(db *ipgo.DB, jsonOut bool, enc *json.Encoder) bool {
+func printMyIP(db *ipgo.DB, textOut bool) bool {
 	ip, err := egressIP(3 * time.Second)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "获取出口 IP 失败：%v\n", err)
@@ -192,7 +226,7 @@ func printMyIP(db *ipgo.DB, jsonOut bool, enc *json.Encoder) bool {
 		fmt.Println(ip)
 		return true
 	}
-	return printRecord(db, ip.String(), jsonOut, enc)
+	return printLookups(db, []string{ip.String()}, textOut)
 }
 
 func printVersion(db *ipgo.DB) {
@@ -211,7 +245,7 @@ func printVersion(db *ipgo.DB) {
 func main() {
 	fs := flag.NewFlagSet("ipgo", flag.ContinueOnError)
 	dbPath := fs.String("db", "", "path to ipgo.db")
-	jsonOut := fs.Bool("j", false, "output JSON")
+	textOut := fs.Bool("t", false, "one-line text output")
 	fs.Usage = func() { fmt.Print(usage) }
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
@@ -242,8 +276,7 @@ func main() {
 		return
 	}
 	if len(args) == 1 && args[0] == "myip" {
-		enc := json.NewEncoder(os.Stdout)
-		if !printMyIP(db, *jsonOut, enc) {
+		if !printMyIP(db, *textOut) {
 			os.Exit(1)
 		}
 		return
@@ -254,15 +287,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	enc := json.NewEncoder(os.Stdout)
 	if len(args) > 0 {
-		exitCode := 0
-		for _, s := range args {
-			if !printRecord(db, s, *jsonOut, enc) {
-				exitCode = 1
-			}
+		if !printLookups(db, args, *textOut) {
+			os.Exit(1)
 		}
-		os.Exit(exitCode)
+		return
 	}
 
 	if stdinIsTerminal() {
@@ -279,8 +308,15 @@ func main() {
 			continue
 		}
 		seen = true
-		if !printRecord(db, line, *jsonOut, enc) {
+		jr, rec, ip, found := lookupRecord(db, line)
+		if !found {
 			exitCode = 1
+			continue
+		}
+		if *textOut {
+			printText(ip, rec)
+		} else if out, err := json.Marshal(jr); err == nil {
+			fmt.Println(string(out))
 		}
 	}
 	if !seen {
