@@ -11,7 +11,9 @@ jobs:
             echo "data files must not be committed"
             exit 1
           fi
-          big=$(git ls-files | xargs -I{} sh -c 'test $(stat -c%s "{}") -gt 5242880 && echo "{}"')
+          big=$(git ls-files -z | while IFS= read -r -d '' f; do
+            if [ "$(stat -c%s "$f")" -gt 5242880 ]; then echo "$f"; fi
+          done)
           if [ -n "$big" ]; then echo "oversized files: $big"; exit 1; fi
       - uses: actions/setup-go@v5
         with:
