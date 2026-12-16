@@ -31,7 +31,7 @@ const usage = `ipgo - 本地 IP 归属查询（离线，无需联网）
   ipgo -t <IP>             一行文本输出
   echo <IP> | ipgo         管道批量查询（每行一个 IP，每行一条 JSON）
   ipgo                     显示本机出口 IP 及归属
-  ipgo myip                查本机出口 IP 并显示其归属（需联网）
+  ipgo update              检查并更新 ipgo 程序本身（--check 只检查）
   ipgo version             显示程序与数据库版本
   ipgo help                显示本帮助
 
@@ -214,21 +214,6 @@ func showEgressLine(db *ipgo.DB) {
 	fmt.Println(line)
 }
 
-// printMyIP shows the egress IP and its geolocation. It is the only
-// network-touching feature and runs only on explicit request.
-func printMyIP(db *ipgo.DB, textOut bool) bool {
-	ip, err := egressIP(3 * time.Second)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "获取出口 IP 失败：%v\n", err)
-		return false
-	}
-	if db == nil {
-		fmt.Println(ip)
-		return true
-	}
-	return printLookups(db, []string{ip.String()}, textOut)
-}
-
 func printVersion(db *ipgo.DB) {
 	fmt.Printf("ipgo %s\n", version)
 	if db == nil {
@@ -271,14 +256,15 @@ func main() {
 		}
 	}
 
-	if len(args) == 1 && args[0] == "version" {
-		printVersion(db)
-		return
-	}
-	if len(args) == 1 && args[0] == "myip" {
-		if !printMyIP(db, *textOut) {
+	if len(args) >= 1 && args[0] == "update" {
+		checkOnly := len(args) > 1 && args[1] == "--check"
+		if !runUpdate(checkOnly) {
 			os.Exit(1)
 		}
+		return
+	}
+	if len(args) == 1 && args[0] == "version" {
+		printVersion(db)
 		return
 	}
 	if db == nil {
